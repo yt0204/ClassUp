@@ -1,8 +1,82 @@
 export const MAX_WEEK = 30;
 
-export function clampWeek(week: number): number {
+export type WeekKind = 'study' | 'exam' | 'none';
+
+/** 学期总周数：默认 30，限制在 1–30（课程周次和分享码仍以 30 为绝对上限）。 */
+export function clampSemesterWeeks(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return MAX_WEEK;
+  return Math.min(MAX_WEEK, Math.max(1, Math.trunc(value)));
+}
+
+/** 校验设置里存的周次列表是否都在 1..totalWeeks 内。 */
+export function isValidWeekList(value: unknown, totalWeeks: number): value is number[] {
+  const total = clampSemesterWeeks(totalWeeks);
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (week) =>
+        typeof week === 'number' &&
+        Number.isInteger(week) &&
+        week >= 1 &&
+        week <= total,
+    )
+  );
+}
+
+export function normalizeWeekList(weeks: number[], totalWeeks: number): number[] {
+  const total = clampSemesterWeeks(totalWeeks);
+  return [
+    ...new Set(
+      weeks.filter(
+        (week) => Number.isInteger(week) && week >= 1 && week <= total,
+      ),
+    ),
+  ].sort((a, b) => a - b);
+}
+
+/**
+ * 解析每周类型：
+ * - examWeeks 优先；
+ * - studyWeeks 未设置时，除考试周外的 1..总周数 都是学习周；
+ * - studyWeeks 显式设置时只认其中的周次；
+ * - 其余周次为 none（未安排）。
+ * 返回数组下标为周次，0 位占位。
+ */
+export function resolveWeekKinds(
+  totalWeeks: number,
+  studyWeeks?: number[],
+  examWeeks?: number[],
+): WeekKind[] {
+  const total = clampSemesterWeeks(totalWeeks);
+  const exam = new Set(
+    (examWeeks ?? []).filter((week) => week >= 1 && week <= total),
+  );
+  const study = new Set<number>();
+  if (studyWeeks === undefined) {
+    for (let week = 1; week <= total; week += 1) {
+      if (!exam.has(week)) study.add(week);
+    }
+  } else {
+    for (const week of studyWeeks) {
+      if (week >= 1 && week <= total && !exam.has(week)) study.add(week);
+    }
+  }
+  const kinds: WeekKind[] = ['none'];
+  for (let week = 1; week <= total; week += 1) {
+    kinds.push(exam.has(week) ? 'exam' : study.has(week) ? 'study' : 'none');
+  }
+  return kinds;
+}
+
+export function weekKindLabel(kind: WeekKind): string {
+  if (kind === 'exam') return '考试周';
+  if (kind === 'study') return '学习周';
+  return '未安排';
+}
+
+export function clampWeek(week: number, maxWeek = MAX_WEEK): number {
   if (!Number.isFinite(week)) return 1;
-  return Math.min(MAX_WEEK, Math.max(1, Math.trunc(week)));
+  return Math.min(clampSemesterWeeks(maxWeek), Math.max(1, Math.trunc(week)));
 }
 
 /** 把“1-18”“1-17单”“2-18双”“1-8,10-16”之类文本解析成周次数组；空文本表示每周 */

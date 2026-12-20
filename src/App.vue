@@ -44,13 +44,17 @@ import {
 } from './colors';
 import {
   MAX_WEEK,
+  clampSemesterWeeks,
   clampWeek,
   formatWeeks,
   isActiveInWeek,
   parseWeeks,
+  resolveWeekKinds,
+  weekKindLabel,
   weekStickerLabel,
   weeksOverlap,
 } from './weeks';
+import type { WeekKind } from './weeks';
 import { mapJwxtTimetable } from './timetable';
 import type { JwxtKbResponse } from './timetable';
 import { prepareNotificationPermission } from './notify';
@@ -259,7 +263,46 @@ const effectClasses = computed(() => ({
   'fx-success': fx.value.success,
   'fx-haptics': fx.value.haptics,
 }));
-const viewWeek = computed(() => clampWeek(settings.value.viewWeek ?? 1));
+const totalWeeks = computed(() =>
+  clampSemesterWeeks(settings.value.semesterWeeks),
+);
+const weekKinds = computed(() =>
+  resolveWeekKinds(
+    totalWeeks.value,
+    settings.value.studyWeeks,
+    settings.value.examWeeks,
+  ),
+);
+const hasCustomWeekPlan = computed(
+  () =>
+    settings.value.semesterWeeks !== undefined ||
+    settings.value.studyWeeks !== undefined ||
+    (settings.value.examWeeks?.length ?? 0) > 0,
+);
+function weekKind(week: number): WeekKind {
+  return weekKinds.value[week] ?? 'none';
+}
+function weekKindShortLabel(kind: WeekKind): string {
+  if (kind === 'exam') return '考试';
+  if (kind === 'study') return '学习';
+  return '—';
+}
+const viewWeek = computed(() =>
+  clampWeek(settings.value.viewWeek ?? 1, totalWeeks.value),
+);
+const viewWeekKind = computed(() => weekKind(viewWeek.value));
+const studyWeekCount = computed(() =>
+  weekKinds.value.reduce(
+    (count, kind) => count + (kind === 'study' ? 1 : 0),
+    0,
+  ),
+);
+const examWeekCount = computed(() =>
+  weekKinds.value.reduce((count, kind) => count + (kind === 'exam' ? 1 : 0), 0),
+);
+const unassignedWeekCount = computed(
+  () => totalWeeks.value - studyWeekCount.value - examWeekCount.value,
+);
 const accent = computed(
 	() => normalizeHexColor(settings.value.accent) ?? DEFAULT_ACCENT,
 );
@@ -318,6 +361,12 @@ const appStyle = computed(() => ({
   '--wallpaper-veil': (wallpaperVeil.value / 100).toFixed(2),
 }));
 const courses = ref<Course[]>(loadCourses(SAMPLE_COURSES));
+const coursesBeyondTotal = computed(() => {
+  const limit = totalWeeks.value;
+  return courses.value.filter((course) =>
+    course.weeks?.some((week) => week > limit),
+  ).length;
+});
 
 watch(
   courses,
@@ -381,7 +430,7 @@ const dailyCourses = computed(() =>
 const semesterStart = computed(() => settings.value.semesterStart);
 const semesterInfo = computed<SemesterWeekInfo | null>(() => {
   const start = semesterStart.value;
-  return start ? getSemesterWeekInfo(start, now.value) : null;
+  return start ? getSemesterWeekInfo(start, now.value, totalWeeks.value) : null;
 });
 const currentWeek = computed(() =>
   semesterInfo.value?.state === 'active' ? semesterInfo.value.week : null,
@@ -390,7 +439,11 @@ const semesterStatusText = computed(() => {
   const info = semesterInfo.value;
   if (!info) return '';
   if (info.state === 'before') return `距开学还有 ${info.daysUntilStart} 天`;
-  if (info.state === 'after') return `已超过第 ${MAX_WEEK} 周`;
+  if (info.state === 'after') return `已超过第 ${totalWeeks.value} 周`;
+  if (info.state !== 'active' || info.week === null) return '';
+  const kind = weekKind(info.week);
+  if (kind === 'exam') return `当前第 ${info.week} 周（考试周）`;
+  if (kind === 'none') return `当前第 ${info.week} 周（未安排）`;
   return `当前第 ${info.week} 周`;
 });
 const viewingCurrentWeek = computed(
@@ -737,13 +790,13 @@ function setAllEffects(enabled: boolean) {
 }
 
 function setViewWeek(week: number) {
-  const next = clampWeek(week);
+  const next = clampWeek(week, totalWeeks.value);
   if (next === viewWeek.value) return;
   persistSettings({ viewWeek: next });
 }
 
 function changeWeek(delta: number) {
-  const next = clampWeek(viewWeek.value + delta);
+  const next = clampWeek(viewWeek.value + delta, totalWeeks.value);
   if (next === viewWeek.value) return;
   if (fx.value.haptics) triggerHaptic(true, 8);
   playWeekMotion(next > viewWeek.value ? 'next' : 'prev');
@@ -764,10 +817,15 @@ function switchPage(next: Page, direction?: MotionDirection) {
 
 const showWeekJump = ref(false);
 const semesterNotice = ref('');
+const weekPlanMode = ref<'study' | 'exam'>('study');
+const weekPlanModeLabel = computed(() =>
+  weekPlanMode.value === 'exam' ? '考试周' : '学习周',
+);
 
 function openWeekJump() {
   now.value = new Date();
   semesterNotice.value = '';
+  weekPlanMode.value = 'study';
   showWeekJump.value = true;
 }
 
@@ -777,12 +835,99 @@ function closeWeekJump() {
 }
 
 function jumpToWeek(week: number) {
-  const next = clampWeek(week);
+  const next = clampWeek(week, totalWeeks.value);
   if (next !== viewWeek.value) {
     playWeekMotion(next > viewWeek.value ? 'next' : 'prev');
     setViewWeek(next);
   }
   closeWeekJump();
+}
+
+function onSemesterWeeksChange(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const nextTotal = clampSemesterWeeks(Number(select.value));
+  const patch: Partial<AppSettings> = { semesterWeeks: nextTotal };
+  if (settings.value.studyWeeks !== undefined) {
+    patch.studyWeeks = settings.value.studyWeeks.filter(
+      (week) => week <= nextTotal,
+    );
+  }
+  if (settings.value.examWeeks !== undefined) {
+    patch.examWeeks = settings.value.examWeeks.filter(
+      (week) => week <= nextTotal,
+    );
+  }
+  if (viewWeek.value > nextTotal) patch.viewWeek = nextTotal;
+  if (!persistSettings(patch, '保存学期周数失败')) {
+    select.value = String(totalWeeks.value);
+  }
+}
+
+function weekJumpAriaLabel(week: number): string {
+  const kind = weekKind(week);
+  const parts = [`第 ${week} 周`];
+  if (week === currentWeek.value) parts.push('本周');
+  if (kind === 'exam') parts.push('考试周');
+  else if (kind === 'none') parts.push('未安排');
+  return parts.join('，');
+}
+
+function weekPlanAriaLabel(week: number): string {
+  const kind = weekKind(week);
+  const selected = kind === weekPlanMode.value;
+  return `第 ${week} 周，${weekKindLabel(kind)}，${
+    selected ? '点击取消' : '点击设为'
+  }${weekPlanModeLabel.value}`;
+}
+
+function toggleWeekPlan(week: number) {
+  if (week < 1 || week > totalWeeks.value) return;
+  const kinds = resolveWeekKinds(
+    totalWeeks.value,
+    settings.value.studyWeeks,
+    settings.value.examWeeks,
+  );
+  const current = kinds[week] ?? 'none';
+  const study = new Set<number>();
+  const exam = new Set<number>();
+  for (let index = 1; index <= totalWeeks.value; index += 1) {
+    const kind = kinds[index];
+    if (kind === 'study') study.add(index);
+    else if (kind === 'exam') exam.add(index);
+  }
+  if (weekPlanMode.value === 'study') {
+    if (current === 'study') study.delete(week);
+    else {
+      study.add(week);
+      exam.delete(week);
+    }
+  } else if (current === 'exam') {
+    exam.delete(week);
+  } else {
+    exam.add(week);
+    study.delete(week);
+  }
+  persistSettings(
+    {
+      studyWeeks: [...study].sort((a, b) => a - b),
+      examWeeks: [...exam].sort((a, b) => a - b),
+    },
+    '保存周次安排失败',
+  );
+}
+
+function markAllStudyWeeks() {
+  persistSettings(
+    { studyWeeks: undefined, examWeeks: [] },
+    '保存周次安排失败',
+  );
+}
+
+function clearWeekPlan() {
+  persistSettings(
+    { studyWeeks: [], examWeeks: [] },
+    '保存周次安排失败',
+  );
 }
 
 function onSemesterStartChange(event: Event) {
@@ -839,7 +984,7 @@ function jumpToCurrentWeek() {
 function syncViewWeekToCurrent(reference = new Date()) {
   const start = settings.value.semesterStart;
   if (!start) return;
-  const info = getSemesterWeekInfo(start, reference);
+  const info = getSemesterWeekInfo(start, reference, totalWeeks.value);
   if (info?.state === 'active' && info.week && viewWeek.value !== info.week) {
     persistSettings({ viewWeek: info.week }, '同步当前周失败');
   }
@@ -991,7 +1136,7 @@ function pageDragFactor(dx: number): number {
 
 function weekDragFactor(dx: number): number {
   if (viewWeek.value <= 1 && dx > 0) return 0.1;
-  if (viewWeek.value >= MAX_WEEK && dx < 0) return 0.1;
+  if (viewWeek.value >= totalWeeks.value && dx < 0) return 0.1;
   return 0.32;
 }
 
@@ -1507,10 +1652,10 @@ function normalizeImportSemesterStart() {
 }
 
 function targetWeekForSemester(start: string): number {
-  const info = getSemesterWeekInfo(start, now.value);
+  const info = getSemesterWeekInfo(start, now.value, totalWeeks.value);
   if (info?.state === 'active' && info.week) return info.week;
   if (info?.state === 'before') return 1;
-  if (info?.state === 'after') return MAX_WEEK;
+  if (info?.state === 'after') return totalWeeks.value;
   return viewWeek.value;
 }
 
@@ -4016,7 +4161,16 @@ onBeforeUnmount(() => {
             aria-haspopup="dialog"
             @click="openWeekJump"
           >
-            <span class="week-pill-main">第 {{ viewWeek }} 周</span>
+            <span class="week-pill-main">
+              第 {{ viewWeek }} 周
+              <span
+                v-if="hasCustomWeekPlan"
+                class="week-pill-kind"
+                :class="'is-' + viewWeekKind"
+              >
+                {{ weekKindLabel(viewWeekKind) }}
+              </span>
+            </span>
             <span v-if="weekRangeText" class="week-pill-range">{{ weekRangeText }}</span>
           </button>
         </div>
@@ -4771,15 +4925,24 @@ onBeforeUnmount(() => {
         <h2>跳转周次</h2>
         <div class="week-grid">
           <button
-            v-for="week in MAX_WEEK"
+            v-for="week in totalWeeks"
             :key="week"
             type="button"
             class="week-choice"
-            :class="{ active: week === viewWeek, current: week === currentWeek }"
-            :aria-label="week === currentWeek ? '第 ' + week + ' 周（本周）' : '第 ' + week + ' 周'"
+            :class="{
+              active: week === viewWeek,
+              current: week === currentWeek,
+              'exam-week': weekKind(week) === 'exam',
+            }"
+            :aria-label="weekJumpAriaLabel(week)"
             @click="jumpToWeek(week)"
           >
             {{ week }}
+            <span
+              v-if="weekKind(week) === 'exam'"
+              class="week-choice-dot"
+              aria-hidden="true"
+            />
           </button>
         </div>
         <p class="hint">左右滑动课表也可以切换周次。</p>
@@ -4812,6 +4975,91 @@ onBeforeUnmount(() => {
               清除
             </button>
           </div>
+        </section>
+        <section class="semester-setting" data-testid="semester-weeks">
+          <label class="field">
+            <span>本学期周数</span>
+            <select :value="totalWeeks" @change="onSemesterWeeksChange">
+              <option v-for="week in MAX_WEEK" :key="week" :value="week">
+                {{ week }} 周
+              </option>
+            </select>
+          </label>
+          <p class="hint">
+            控制周次导航和学期状态，默认 30 周；课程周次仍可填写到第 30 周。
+          </p>
+          <div class="week-plan-head">
+            <strong>周次安排</strong>
+            <div
+              class="segmented week-plan-mode"
+              role="group"
+              aria-label="选择要标记的周次类型"
+            >
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: weekPlanMode === 'study' }"
+                :aria-pressed="weekPlanMode === 'study'"
+                @click="weekPlanMode = 'study'"
+              >
+                学习周
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: weekPlanMode === 'exam' }"
+                :aria-pressed="weekPlanMode === 'exam'"
+                @click="weekPlanMode = 'exam'"
+              >
+                考试周
+              </button>
+            </div>
+          </div>
+          <div
+            class="week-plan-grid"
+            role="group"
+            :aria-label="'选择' + weekPlanModeLabel"
+          >
+            <button
+              v-for="week in totalWeeks"
+              :key="'plan-' + week"
+              type="button"
+              class="week-plan-choice"
+              :class="weekKind(week)"
+              :aria-pressed="weekKind(week) === weekPlanMode"
+              :aria-label="weekPlanAriaLabel(week)"
+              @click="toggleWeekPlan(week)"
+            >
+              <span class="week-plan-number">{{ week }}</span>
+              <span class="week-plan-kind">
+                {{ weekKindShortLabel(weekKind(week)) }}
+              </span>
+            </button>
+          </div>
+          <p class="hint">
+            先选上方「学习周 / 考试周」，再点周次切换；同一周再点一次会取消。
+          </p>
+          <div class="semester-status week-plan-summary">
+            <span>
+              学习周 {{ studyWeekCount }} 周 · 考试周 {{ examWeekCount }} 周
+              <span v-if="unassignedWeekCount">
+                · 未安排 {{ unassignedWeekCount }} 周
+              </span>
+            </span>
+            <button
+              type="button"
+              class="btn small"
+              @click="markAllStudyWeeks"
+            >
+              全部学习周
+            </button>
+            <button type="button" class="btn small" @click="clearWeekPlan">
+              清空
+            </button>
+          </div>
+          <p v-if="coursesBeyondTotal" class="notice">
+            有 {{ coursesBeyondTotal }} 门课程的周次超出第 {{ totalWeeks }} 周，当前总周数内看不到；需要时可以调高总周数。
+          </p>
         </section>
         <div class="buttons">
           <span class="spacer" />
@@ -6481,6 +6729,29 @@ onBeforeUnmount(() => {
   opacity: 0.72;
 }
 
+.week-pill-kind {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 500;
+  vertical-align: 1px;
+  background: #eef0f3;
+  color: #5b6472;
+}
+
+.week-pill-kind.is-study {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.week-pill-kind.is-exam {
+  background: #fdebd3;
+  color: #b45309;
+}
+
 .page-viewport {
   flex: 1;
   min-height: 0;
@@ -7269,6 +7540,7 @@ onBeforeUnmount(() => {
 }
 
 .week-choice {
+  position: relative;
   font: inherit;
   font-size: 14px;
   padding: 10px 0;
@@ -7291,6 +7563,97 @@ onBeforeUnmount(() => {
   color: var(--brand);
   box-shadow: 0 0 0 2px var(--brand-ring);
   font-weight: 600;
+}
+
+.week-choice.exam-week {
+  background: #fff7ee;
+  border-color: #f0b06a;
+  color: #b45309;
+}
+
+.week-choice.exam-week.active {
+  background: #d97706;
+  border-color: #d97706;
+  color: #fff;
+}
+
+.week-choice-dot {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+.week-choice.exam-week.active .week-choice-dot {
+  background: #fff;
+}
+
+.week-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.week-plan-head > strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.week-plan-mode {
+  flex: 0 0 152px;
+}
+
+.week-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.week-plan-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font: inherit;
+  padding: 6px 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.week-plan-choice.study {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand);
+}
+
+.week-plan-choice.exam {
+  background: #fff3e6;
+  border-color: #f0b06a;
+  color: #b45309;
+}
+
+.week-plan-choice.none {
+  color: var(--muted);
+}
+
+.week-plan-number {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.week-plan-kind {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.75;
 }
 
 .semester-setting {

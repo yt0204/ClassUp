@@ -2,7 +2,12 @@ import type { Course } from './types';
 import { isHexColor, normalizeHexColor } from './colors';
 import { PERIODS } from './sample';
 import { normalizeToMonday } from './semester';
-import { MAX_WEEK } from './weeks';
+import {
+  MAX_WEEK,
+  clampSemesterWeeks,
+  isValidWeekList,
+  normalizeWeekList,
+} from './weeks';
 import {
   MAX_SPLASH_IMAGE_LENGTH,
   isSplashStyle,
@@ -35,6 +40,12 @@ export interface AppSettings {
   liquidGlass?: boolean;
   /** 开学第一周周一，格式 YYYY-MM-DD */
   semesterStart?: string;
+  /** 本学期总周数（1–30）；不设置为 30 */
+  semesterWeeks?: number;
+  /** 学习周周次；不设置时表示总周数内除考试周外全部是学习周 */
+  studyWeeks?: number[];
+  /** 考试周周次 */
+  examWeeks?: number[];
   /** 壁纸显示方式：铺满屏幕 / 完整显示 */
   wallpaperFit?: WallpaperFit;
   /** 壁纸焦点位置 */
@@ -137,6 +148,28 @@ export function loadSettings(): AppSettings {
     if (typeof source.semesterStart === 'string') {
       const normalized = normalizeToMonday(source.semesterStart);
       if (normalized) settings.semesterStart = normalized;
+    }
+    if (
+      typeof source.semesterWeeks === 'number' &&
+      Number.isFinite(source.semesterWeeks)
+    ) {
+      settings.semesterWeeks = clampSemesterWeeks(source.semesterWeeks);
+    }
+    const totalWeeks = clampSemesterWeeks(settings.semesterWeeks);
+    if (isValidWeekList(source.studyWeeks, MAX_WEEK)) {
+      settings.studyWeeks = normalizeWeekList(source.studyWeeks, totalWeeks);
+    }
+    if (isValidWeekList(source.examWeeks, MAX_WEEK)) {
+      settings.examWeeks = normalizeWeekList(source.examWeeks, totalWeeks);
+    }
+    if (settings.studyWeeks && settings.examWeeks) {
+      const examWeeks = new Set(settings.examWeeks);
+      settings.studyWeeks = settings.studyWeeks.filter(
+        (week) => !examWeeks.has(week),
+      );
+    }
+    if (settings.viewWeek && settings.viewWeek > totalWeeks) {
+      settings.viewWeek = totalWeeks;
     }
     if (source.wallpaperFit === 'cover' || source.wallpaperFit === 'contain') {
       settings.wallpaperFit = source.wallpaperFit;

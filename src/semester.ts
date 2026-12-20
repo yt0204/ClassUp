@@ -1,4 +1,4 @@
-import { MAX_WEEK } from './weeks';
+import { MAX_WEEK, clampSemesterWeeks } from './weeks';
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -82,12 +82,15 @@ function dayNumber(date: Date): number {
 export function getSemesterWeekInfo(
   semesterStart: string,
   today = new Date(),
+  totalWeeks = MAX_WEEK,
 ): SemesterWeekInfo | null {
   const start = parseISODate(semesterStart);
   if (!start) return null;
   const diff = Math.round(dayNumber(today) - dayNumber(start));
   if (diff < 0) return { state: 'before', week: null, daysUntilStart: -diff };
   const week = Math.floor(diff / 7) + 1;
-  if (week > MAX_WEEK) return { state: 'after', week: null, daysUntilStart: 0 };
+  if (week > clampSemesterWeeks(totalWeeks)) {
+    return { state: 'after', week: null, daysUntilStart: 0 };
+  }
   return { state: 'active', week, daysUntilStart: 0 };
 }
