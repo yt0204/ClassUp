@@ -129,7 +129,7 @@ public final class ChaoxingParser {
     private static final Pattern WORK_ID_PATTERN = Pattern.compile("(?i)(?:work|workId|workid)\\s*[=:]\\s*[\"']?(\\d{2,})");
 
     private static final String[] HOMEWORK_STATUS_WORDS = {
-            "已完成", "已提交", "待批阅", "已批阅", "已批改", "未提交", "待提交",
+            "已完成", "已提交", "待批阅", "已批阅", "已批改", "已互评", "未提交", "待提交",
             "进行中", "已过期", "已截止", "已结束", "未开始", "待完成", "已失效", "已关闭"
     };
     private static final String[] EXAM_STATUS_WORDS = {

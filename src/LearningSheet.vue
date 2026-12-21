@@ -167,7 +167,7 @@ const filteredEmptyText = computed(() => {
   if (activeTotal.value === 0) {
     return `学习通当前没有返回${tabName.value}，或页面改版未解析到；可重新同步或查看上方同步提示。`;
   }
-  return '已提交、已批阅或已过期的记录可在“全部”中查看。';
+  return '已提交、已批阅、已互评或已过期的记录可在“全部”中查看。';
 });
 
 function scheduleFor(task: LearningTask) {
