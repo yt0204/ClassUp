@@ -2,6 +2,25 @@ export const MAX_WEEK = 30;
 
 export type WeekKind = 'study' | 'exam' | 'none';
 
+export const ALL_WEEK_DAYS = [1, 2, 3, 4, 5, 6, 7];
+
+/** 规整“显示星期”设置：只保留 1..7 的整数并去重排序；空/无效时回退到全部七天。 */
+export function normalizeVisibleDays(value: unknown): number[] {
+  if (!Array.isArray(value)) return [...ALL_WEEK_DAYS];
+  const days = [
+    ...new Set(
+      value.filter(
+        (day): day is number =>
+          typeof day === 'number' &&
+          Number.isInteger(day) &&
+          day >= 1 &&
+          day <= 7,
+      ),
+    ),
+  ].sort((a, b) => a - b);
+  return days.length ? days : [...ALL_WEEK_DAYS];
+}
+
 /** 学期总周数：默认 30，限制在 1–30（课程周次和分享码仍以 30 为绝对上限）。 */
 export function clampSemesterWeeks(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return MAX_WEEK;

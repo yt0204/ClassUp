@@ -49,6 +49,7 @@ import {
   clampWeek,
   formatWeeks,
   isActiveInWeek,
+  normalizeVisibleDays,
   parseWeeks,
   resolveWeekKinds,
   weekKindLabel,
@@ -71,7 +72,6 @@ import {
   isValidExamTime,
   loadExams,
   saveExams,
-  sortExams,
 } from './exam';
 import type { ExamEvent, ExamKind } from './exam';
 import ExamCard from './ExamCard.vue';
@@ -115,7 +115,6 @@ import { renderShareQrForTimetable } from './share-qr';
 import { scanQrCode, shareQrImage as shareQrImageNative } from './share-native';
 import LearningSheet from './LearningSheet.vue';
 import Guide from './Guide.vue';
-import DiagnosticsPanel from './DiagnosticsPanel.vue';
 import HudPrompt from './HudPrompt.vue';
 import PrecisionPrompt from './PrecisionPrompt.vue';
 import RealtimePrompt from './RealtimePrompt.vue';
@@ -145,7 +144,6 @@ import {
 } from './hud';
 import type { HudStatus } from './hud';
 import {
-  addUpdateNotificationTapListener,
 	configureUpdateNotify,
 	createDefaultUpdateNotifyStatus,
 	getUpdateNotifyStatus,
@@ -235,11 +233,11 @@ function closeChangelog() {
   showChangelog.value = false;
 }
 
-type Page = 'week' | 'day' | 'exam' | 'learning';
+type Page = 'week' | 'day' | 'learning';
 type MotionDirection = 'next' | 'prev';
 
-/** 底部页签顺序，与模板中的四个 tab 一一对应；切页动画/手势用同一份顺序 */
-const PAGE_ORDER: Page[] = ['week', 'day', 'exam', 'learning'];
+/** 底部页签顺序，与模板中的三个 tab 一一对应；切页动画/手势用同一份顺序 */
+const PAGE_ORDER: Page[] = ['week', 'day', 'learning'];
 
 function errorText(err: unknown): string {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -309,6 +307,26 @@ const viewWeek = computed(() =>
   clampWeek(settings.value.viewWeek ?? 1, totalWeeks.value),
 );
 const viewWeekKind = computed(() => weekKind(viewWeek.value));
+const visibleDays = computed(() => normalizeVisibleDays(settings.value.visibleDays));
+const visibleDaySet = computed(() => new Set(visibleDays.value));
+const visibleDayEntries = computed(() =>
+  visibleDays.value.map((day) => ({
+    day,
+    label: DAYS[day - 1],
+    index: day - 1,
+  })),
+);
+const visibleDayColumns = computed(() => {
+  const columns = new Map<number, number>();
+  visibleDays.value.forEach((day, index) => columns.set(day, index + 2));
+  return columns;
+});
+const weekGridColumns = computed(
+  () => `46px repeat(${visibleDays.value.length}, minmax(0, 1fr))`,
+);
+function weekDayColumn(day: number): number {
+  return visibleDayColumns.value.get(day) ?? 2;
+}
 const studyWeekCount = computed(() =>
   weekKinds.value.reduce(
     (count, kind) => count + (kind === 'study' ? 1 : 0),
@@ -333,7 +351,7 @@ const themeStyle = computed(() => ({
   '--brand-ring': hexToRgba(accent.value, 0.25),
 }));
 
-// 同步主题色变量到 :root，使 Teleport 到 body 的 Guide / HudPrompt / DiagnosticsPanel 同样生效
+// 同步主题色变量到 :root，使 Teleport 到 body 的 Guide / HudPrompt 等同样生效
 watchEffect(() => {
   if (typeof document === 'undefined') return;
   const root = document.documentElement.style;
@@ -401,6 +419,13 @@ const nowMinutes = computed(() => minutesFromDate(now.value));
 const todayNumber = computed(() => getTodayWeekday(now.value));
 const page = ref<Page>('week');
 const selectedDay = ref(getTodayWeekday());
+watch(
+  visibleDays,
+  (days) => {
+    if (!days.includes(selectedDay.value)) selectedDay.value = days[0];
+  },
+  { immediate: true },
+);
 const weekMotion = ref<MotionDirection | ''>('');
 const pageMotion = ref<MotionDirection | ''>('');
 const dayMotion = ref<MotionDirection | ''>('');
@@ -448,6 +473,9 @@ function playDayMotion(direction: MotionDirection) {
 
 const visibleCourses = computed(() =>
   courses.value.filter((course) => isActiveInWeek(course.weeks, viewWeek.value)),
+);
+const weekCourses = computed(() =>
+  visibleCourses.value.filter((course) => visibleDaySet.value.has(course.day)),
 );
 const dailyCourses = computed(() =>
   visibleCourses.value
@@ -502,9 +530,6 @@ const viewWeekEvents = computed(() =>
 const viewWeekQuizzes = computed(() =>
   viewWeekEvents.value.filter((exam) => exam.kind === 'quiz'),
 );
-const weekQuizNames = computed(() =>
-  viewWeekQuizzes.value.map((exam) => exam.name).join('、'),
-);
 const todayExamEvents = computed(() =>
   getExamsForDate(exams.value, todayIsoDate.value),
 );
@@ -530,21 +555,6 @@ const examWeekViewVisible = computed(
 );
 watch([viewWeek, viewWeekKind], () => {
   showExamWeekTimetable.value = false;
-});
-
-type ExamFilter = 'all' | ExamKind;
-const examFilter = ref<ExamFilter>('all');
-const examFilterOptions: { id: ExamFilter; label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'exam', label: '考试' },
-  { id: 'quiz', label: '小考' },
-];
-const examPageEvents = computed(() => {
-  const list =
-    examFilter.value === 'all'
-      ? exams.value
-      : exams.value.filter((exam) => exam.kind === examFilter.value);
-  return sortExams(list);
 });
 
 interface ExamFormState {
@@ -939,6 +949,7 @@ const weekNowLine = computed<NowLineState | null>(() => {
   if (
     !fx.value.nowLine ||
     !viewingCurrentWeek.value ||
+    !visibleDaySet.value.has(todayNumber.value) ||
     !nowPeriodSlot.value ||
     page.value !== 'week'
   ) {
@@ -1087,6 +1098,32 @@ function onSemesterWeeksChange(event: Event) {
   if (!persistSettings(patch, '保存学期周数失败')) {
     select.value = String(totalWeeks.value);
   }
+}
+
+function toggleVisibleDay(day: number) {
+  const current = visibleDays.value;
+  if (current.includes(day)) {
+    if (current.length <= 1) {
+      showToast('至少保留一天');
+      return;
+    }
+    persistSettings(
+      { visibleDays: current.filter((value) => value !== day) },
+      '保存显示星期失败',
+    );
+    return;
+  }
+  persistSettings(
+    { visibleDays: [...current, day].sort((a, b) => a - b) },
+    '保存显示星期失败',
+  );
+}
+
+function setVisibleDays(days: number[]) {
+  persistSettings(
+    { visibleDays: [...new Set(days)].sort((a, b) => a - b) },
+    '保存显示星期失败',
+  );
 }
 
 function weekJumpAriaLabel(week: number): string {
@@ -1982,14 +2019,11 @@ async function submitImport() {
 
 const showShare = ref(false);
 const showGuide = ref(false);
-const showDiagnostics = ref(false);
-const showFeedback = ref(false);
 const showWorkshop = ref(false);
 const workshopIcon = ref<WorkshopIconId>('default');
 const workshopIconBusy = ref(false);
 const workshopIslandBusy = ref(false);
 const workshopError = ref('');
-const diagnosticsNote = ref('');
 
 // ---------- 胶囊 / 悬浮提醒（首次询问 + 设置页） ----------
 
@@ -2125,7 +2159,7 @@ let lastLoggedHudError = '';
 // ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/设置 ----------
 
 interface DockMenuItem {
-	id: 'import' | 'share' | 'exam' | 'appearance' | 'workshop' | 'guide' | 'diagnostics' | 'feedback';
+	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide';
   label: string;
 }
 
@@ -2137,12 +2171,9 @@ interface DockMenuItem {
 const dockMenuItems: DockMenuItem[] = [
   { id: 'import', label: '导入课表' },
   { id: 'share', label: '分享课表' },
-  { id: 'exam', label: '考试安排' },
 	{ id: 'appearance', label: '设置' },
 	{ id: 'workshop', label: '创意工坊' },
 	{ id: 'guide', label: '使用指导' },
-  { id: 'diagnostics', label: '诊断反馈' },
-  { id: 'feedback', label: '意见反馈' },
 ];
 
 const dockMenuOpen = ref(false);
@@ -2178,16 +2209,12 @@ function toggleDockMenu() {
 function runDockAction(id: DockMenuItem['id']) {
   // 先收起菜单再执行动作，避免菜单浮层和弹窗叠在一起
   dockMenuOpen.value = false;
-  diagnosticsNote.value = '';
   switch (id) {
     case 'import':
       openImport();
       break;
     case 'share':
       openShare('share');
-      break;
-    case 'exam':
-      switchPage('exam');
       break;
 	case 'appearance':
 		openAppearance();
@@ -2198,22 +2225,7 @@ function runDockAction(id: DockMenuItem['id']) {
     case 'guide':
       showGuide.value = true;
       break;
-    case 'diagnostics':
-      showDiagnostics.value = true;
-      break;
-    case 'feedback':
-      openFeedback();
-      break;
   }
-}
-
-/** 打开诊断面板；note 用于从学习页等位置带着上下文进来 */
-function openDiagnostics(note = '') {
-  dockMenuOpen.value = false;
-  clearSettingsGuide();
-  showAppearance.value = false;
-  diagnosticsNote.value = note;
-  showDiagnostics.value = true;
 }
 
 /** 「设置 → 使用指导」：随时回放基础引导，不改变已读状态判定（回放本身是用户主动行为） */
@@ -2221,14 +2233,6 @@ function playGuideFromAbout() {
   clearSettingsGuide();
   showAppearance.value = false;
   showGuide.value = true;
-}
-
-/** 打开轻量「意见反馈」面板（不带本机日志；由 DiagnosticsPanel 的 feedbackOnly 模式实现）。 */
-function openFeedback() {
-	dockMenuOpen.value = false;
-	clearSettingsGuide();
-	showAppearance.value = false;
-	showFeedback.value = true;
 }
 
 // ---------- 创意工坊（1.5.0 整体样式入口） ----------
@@ -2330,12 +2334,7 @@ function openWorkshopSettingsSection(section: string) {
 	});
 }
 
-/** 学习页「反馈此问题」：关掉学习页，带着同步上下文打开诊断面板 */
-function openLearningFeedback(note: string) {
-	openDiagnostics(note);
-}
-
-/** 诊断/意见反馈/胶囊诊断等辅助面板关闭后，继续被它们挡住的启动询问或待弹更新。 */
+/** 胶囊诊断等辅助面板关闭后，继续被它挡住的启动询问。 */
 function onAuxPanelClosed() {
   scheduleHudPromptCheck(250);
 }
@@ -2415,8 +2414,6 @@ function isStartupPromptBlocked(): boolean {
     showPrecisionPrompt.value ||
     showRealtimePrompt.value ||
     showAppearance.value ||
-		showDiagnostics.value ||
-		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
 		showCapsuleDiagnostics.value
@@ -2887,8 +2884,6 @@ function isStartupModalActive(): boolean {
     showPrecisionPrompt.value ||
     showRealtimePrompt.value ||
     showAppearance.value ||
-		showDiagnostics.value ||
-		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
 		showCapsuleDiagnostics.value ||
@@ -3006,7 +3001,6 @@ async function changeUpdateNotifyInterval(event: Event) {
 async function openUpdateNotifySettings() {
   try {
     await openNotificationSettings();
-    await refreshUpdateNotifyStatus();
   } catch {
     // 打不开系统设置时保持当前提示，用户可手动到系统设置中开启
   }
@@ -3663,7 +3657,6 @@ function openAppearance(target: SettingsGuideTarget | null = null) {
   }
   void refreshWidgetPrecisionStatus();
   void refreshHudStatus();
-  void refreshUpdateNotifyStatus({ skipAutoPrompt: true });
 }
 
 function closeAppearance() {
@@ -4066,7 +4059,6 @@ function refreshOnForeground(fromHidden: boolean) {
   if (fromHidden) {
     syncViewWeekToCurrent(now.value);
   }
-  autoCheckForUpdates();
   void refreshWidgetPrecisionStatus();
   void refreshHudStatus();
 }
@@ -4120,7 +4112,11 @@ watch(
 );
 
 watch(todayNumber, (nextDay, previousDay) => {
-  if (selectedDay.value === previousDay) selectedDay.value = nextDay;
+  if (selectedDay.value === previousDay) {
+    selectedDay.value = visibleDays.value.includes(nextDay)
+      ? nextDay
+      : visibleDays.value[0];
+  }
 });
 
 // 开屏页关闭后检查启动询问（HUD → 高精度 → 更新；预览开屏页关闭不触发）
@@ -4135,32 +4131,18 @@ watch(showSplash, (visible) => {
   scheduleHudPromptCheck(500);
 });
 
-let removeUpdateTapListener: (() => void) | null = null;
-
 onMounted(() => {
   now.value = new Date();
   syncViewWeekToCurrent(now.value);
   scheduleClockTick();
   scheduleSplashAutoDismiss();
-  autoUpdateTimer = window.setTimeout(() => {
-    autoCheckForUpdates();
-  }, 1500);
   guideAutoPending = shouldAutoShowGuide();
-  // 没有自动指导时立刻把启动询问标记为待执行，让启动自动检查发现的更新先挂起，
-  // 保证 Splash → Guide → HUD 首次询问 → 高精度首次询问 → 更新弹窗严格串行
   if (!guideAutoPending) scheduleHudPromptCheck(900);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
   document.addEventListener('keydown', onDockMenuKeydown);
   scheduleFirstRunGuide();
   void refreshHudStatus();
-  void addUpdateNotificationTapListener((status) => {
-    updateNotifyStatus.value = status;
-    void maybeShowUpdateFromBackgroundCheck(true);
-  }).then((unlisten) => {
-    removeUpdateTapListener = unlisten;
-  });
-  void initializeUpdateNotify();
 });
 
 onBeforeUnmount(() => {
@@ -4172,14 +4154,11 @@ onBeforeUnmount(() => {
   if (toastTimer) window.clearTimeout(toastTimer);
   if (landedCourseTimer) window.clearTimeout(landedCourseTimer);
   if (dockMenuFocusTimer) window.clearTimeout(dockMenuFocusTimer);
-  if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
   if (guideTimer) window.clearTimeout(guideTimer);
   if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
   clearGuideScrollTimer();
   hudPromptCheckPending = false;
   clearSplashTimer();
-  removeUpdateTapListener?.();
-  removeUpdateTapListener = null;
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
   document.removeEventListener('keydown', onDockMenuKeydown);
@@ -4289,7 +4268,7 @@ onBeforeUnmount(() => {
 
     <div class="shell">
       <section
-        v-if="page !== 'learning' && page !== 'exam'"
+        v-if="page !== 'learning'"
         class="today-panel"
         :class="{ 'today-has-ongoing': !!nextCourseInfo?.ongoing && fx.today }"
         aria-label="今日进度与课程"
@@ -4302,14 +4281,13 @@ onBeforeUnmount(() => {
               {{ dayProgress.elapsedMinutes }}/{{ dayProgress.totalMinutes }} 分钟
             </span>
           </div>
-          <span class="today-meter-count">
-            已上
-            <template v-if="fx.today">
-              <span :key="doneTodayCount" class="today-count-bump">{{ doneTodayCount }}</span>
-            </template>
-            <template v-else>{{ doneTodayCount }}</template>
-            /{{ todayCoursesActual.length }} 节
-          </span>
+          <button
+            type="button"
+            class="today-add-exam-btn"
+            @click="openNewExam(undefined, todayIsoDate)"
+          >
+            ＋ 添加考试
+          </button>
         </div>
         <div
           class="today-track"
@@ -4379,7 +4357,7 @@ onBeforeUnmount(() => {
           v-if="todayExamPreview"
           type="button"
           class="today-exam-row"
-          @click="switchPage('exam')"
+          @click="openEditExam(todayExamPreview.exam)"
         >
           <span
             class="today-exam-kind"
@@ -4463,7 +4441,7 @@ onBeforeUnmount(() => {
                   ＋ 添加考试
                 </button>
                 <button
-                  v-if="visibleCourses.length"
+                  v-if="weekCourses.length"
                   type="button"
                   class="btn"
                   @click="showExamWeekTimetable = true"
@@ -4494,11 +4472,6 @@ onBeforeUnmount(() => {
                 ＋ 添加考试
               </button>
             </div>
-            <div class="exam-week-foot">
-              <button type="button" class="btn" @click="switchPage('exam')">
-                全部考试 / 小考
-              </button>
-            </div>
           </div>
         </template>
         <template v-else>
@@ -4513,14 +4486,18 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div v-else-if="viewWeekQuizzes.length" class="week-quiz-strip">
-            <button
-              type="button"
-              class="week-quiz-strip-main"
-              @click="switchPage('exam')"
-            >
-              <span class="week-quiz-strip-title">本周小考</span>
-              <span class="week-quiz-strip-names">{{ weekQuizNames }}</span>
-            </button>
+            <span class="week-quiz-strip-title">本周小考</span>
+            <div class="week-quiz-strip-list">
+              <button
+                v-for="quiz in viewWeekQuizzes"
+                :key="quiz.id"
+                type="button"
+                class="week-quiz-chip"
+                @click="openEditExam(quiz)"
+              >
+                {{ quiz.name }}
+              </button>
+            </div>
             <button
               type="button"
               class="week-quiz-strip-add"
@@ -4534,21 +4511,24 @@ onBeforeUnmount(() => {
             ref="gridEl"
             class="grid"
             :class="{ 'course-dragging': !!courseDrag }"
-            :style="{ gridTemplateRows: weekRowTemplate }"
+            :style="{
+              gridTemplateRows: weekRowTemplate,
+              gridTemplateColumns: weekGridColumns,
+            }"
             @pointerdown="onGridPointerDown"
           >
         <div class="corner" />
         <div
-          v-for="(day, di) in DAYS"
-          :key="'day-' + di"
+          v-for="(entry, di) in visibleDayEntries"
+          :key="'day-' + entry.day"
           class="day-head"
           :class="{
-            'today-head': fx.nowLine && viewingCurrentWeek && todayNumber === di + 1,
+            'today-head': fx.nowLine && viewingCurrentWeek && todayNumber === entry.day,
           }"
           :style="{ gridColumn: di + 2, gridRow: 1 }"
         >
-          <span class="day-name">{{ day }}</span>
-          <span v-if="weekDateLabels[di]" class="day-date">{{ weekDateLabels[di] }}</span>
+          <span class="day-name">{{ entry.label }}</span>
+          <span v-if="weekDateLabels[entry.index]" class="day-date">{{ weekDateLabels[entry.index] }}</span>
         </div>
 
         <template v-for="group in weekRowLayout" :key="'week-group-' + group.key">
@@ -4573,25 +4553,25 @@ onBeforeUnmount(() => {
 
         <template v-for="slot in weekSlotRows" :key="'period-' + slot.period">
           <button
-            v-for="(_day, di) in DAYS"
-            :key="`cell-${slot.period}-${di}`"
+            v-for="(entry, di) in visibleDayEntries"
+            :key="`cell-${slot.period}-${entry.day}`"
             type="button"
             class="cell"
             :class="{
-              'drag-target': isDragTargetCell(di + 1, slot.period),
+              'drag-target': isDragTargetCell(entry.day, slot.period),
               'drag-target-blocked':
-                isDragTargetCell(di + 1, slot.period) && courseDragConflict,
+                isDragTargetCell(entry.day, slot.period) && courseDragConflict,
             }"
-            :data-day="di + 1"
+            :data-day="entry.day"
             :data-period="slot.period"
-            :aria-label="`${DAYS[di]}第 ${slot.period} 节，添加课程`"
+            :aria-label="`${entry.label}第 ${slot.period} 节，添加课程`"
             :style="{ gridColumn: di + 2, gridRow: slot.row }"
-            @click="openNew(di + 1, slot.period)"
+            @click="openNew(entry.day, slot.period)"
           />
         </template>
 
         <button
-          v-for="(course, index) in visibleCourses"
+          v-for="(course, index) in weekCourses"
           :key="course.id"
           type="button"
           class="course"
@@ -4605,7 +4585,7 @@ onBeforeUnmount(() => {
             },
           ]"
           :style="{
-            gridColumn: course.day + 1,
+            gridColumn: weekDayColumn(course.day),
             gridRow: weekCourseRow(course),
             background: course.color,
           }"
@@ -4646,7 +4626,7 @@ onBeforeUnmount(() => {
           v-if="weekNowLine"
           class="now-line week-now-line"
           :style="{
-            gridColumn: todayNumber + 1,
+            gridColumn: weekDayColumn(todayNumber),
             gridRow: weekNowLine.row,
             '--now-frac': weekNowLine.fraction,
           }"
@@ -4656,7 +4636,7 @@ onBeforeUnmount(() => {
           <span class="now-line-dot" />
         </div>
         <div
-          v-if="fx.emptyStates && !visibleCourses.length"
+          v-if="fx.emptyStates && !weekCourses.length"
           class="week-empty-bubble"
           aria-hidden="true"
         >
@@ -4679,21 +4659,21 @@ onBeforeUnmount(() => {
           aria-label="选择星期"
         >
           <button
-            v-for="(day, i) in DAYS"
-            :key="day"
+            v-for="(entry, i) in visibleDayEntries"
+            :key="entry.day"
             type="button"
             class="day-chip"
             role="tab"
             :class="{
-              active: selectedDay === i + 1,
-              today: todayNumber === i + 1 && viewingCurrentWeek,
+              active: selectedDay === entry.day,
+              today: todayNumber === entry.day && viewingCurrentWeek,
             }"
-            :aria-selected="selectedDay === i + 1"
-            :aria-label="dayChipLabel(i)"
-            @click="selectedDay = i + 1"
+            :aria-selected="selectedDay === entry.day"
+            :aria-label="dayChipLabel(entry.index)"
+            @click="selectedDay = entry.day"
           >
-            <span class="day-chip-name">{{ day }}</span>
-            <span v-if="weekDateLabels[i]" class="day-chip-date">{{ weekDateLabels[i] }}</span>
+            <span class="day-chip-name">{{ entry.label }}</span>
+            <span v-if="weekDateLabels[entry.index]" class="day-chip-date">{{ weekDateLabels[entry.index] }}</span>
           </button>
         </div>
 
@@ -4801,76 +4781,11 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section
-        v-else-if="page === 'exam'"
-        class="exam-page"
-        aria-label="考试安排"
-      >
-        <header class="exam-page-head">
-          <div>
-            <h2>考试安排</h2>
-            <p>考试周与学习周的小考都在这里；数据只保存在本机</p>
-          </div>
-          <button type="button" class="btn primary" @click="openNewExam()">
-            ＋ 添加
-          </button>
-        </header>
-        <div
-          class="exam-page-filter segmented"
-          role="group"
-          aria-label="筛选考试类型"
-        >
-          <button
-            v-for="option in examFilterOptions"
-            :key="option.id"
-            type="button"
-            class="seg-btn"
-            :class="{ active: examFilter === option.id }"
-            :aria-pressed="examFilter === option.id"
-            @click="examFilter = option.id"
-          >
-            {{ option.label }}
-          </button>
-        </div>
-        <div v-if="examPageEvents.length" class="exam-page-list">
-          <ExamCard
-            v-for="exam in examPageEvents"
-            :key="exam.id"
-            :exam="exam"
-            :semester-start="semesterStart"
-            :now="now.getTime()"
-            :actions="true"
-            @edit="openEditExam"
-            @delete="deleteExam"
-          />
-        </div>
-        <div v-else class="exam-page-empty">
-          <strong>
-            还没有{{
-              examFilter === 'all'
-                ? '考试或小考'
-                : examFilter === 'exam'
-                  ? '考试'
-                  : '小考'
-            }}
-          </strong>
-          <p>点右上角「添加」，填科目、日期时间、地点即可。</p>
-          <button
-            type="button"
-            class="btn primary"
-            @click="openNewExam(examFilter === 'all' ? undefined : examFilter)"
-          >
-            ＋ 添加
-          </button>
-        </div>
-      </section>
-
-      <!-- 学习作为底部第四个页签常驻挂载，切页保留筛选/排序与同步状态，避免卸载重拉触发 BUSY -->
+      <!-- 学习作为底部第三个页签常驻挂载，切页保留筛选/排序与同步状态，避免卸载重拉触发 BUSY -->
       <LearningSheet
         :open="page === 'learning'"
         embedded
         :skeleton="fx.emptyStates"
-        @feedback="openLearningFeedback"
       />
       </div>
 
@@ -4903,7 +4818,7 @@ onBeforeUnmount(() => {
 
         <!--
           底部停靠栏：左侧是页面页签，右侧是方形「更多功能」按钮（与页签同级、固定右下角）。
-          周课表/每日课程/考试/学习四个页签；导入/分享/设置等收进右侧菜单，避免底栏堆一排 pill 按钮。
+          周课表/每日课程/学习三个页签；导入/分享/设置等收进右侧菜单，避免底栏堆一排 pill 按钮。
         -->
         <div class="dock">
           <div
@@ -4938,16 +4853,6 @@ onBeforeUnmount(() => {
               @click="switchPage('day')"
             >
               每日课程
-            </button>
-            <button
-              type="button"
-              class="tab"
-              role="tab"
-              :class="{ active: page === 'exam' }"
-              :aria-selected="page === 'exam'"
-              @click="switchPage('exam')"
-            >
-              考试
             </button>
             <button
               type="button"
@@ -5501,6 +5406,48 @@ onBeforeUnmount(() => {
           </label>
           <p class="hint">
             控制周次导航和学期状态，默认 30 周；课程周次仍可填写到第 30 周。
+          </p>
+          <div class="week-visible-head">
+            <strong>显示星期</strong>
+            <div class="week-visible-quick">
+              <button
+                type="button"
+                class="btn small"
+                :class="{ active: visibleDays.join(',') === '1,2,3,4,5' }"
+                @click="setVisibleDays([1, 2, 3, 4, 5])"
+              >
+                工作日
+              </button>
+              <button
+                type="button"
+                class="btn small"
+                :class="{ active: visibleDays.length === 7 }"
+                @click="setVisibleDays([1, 2, 3, 4, 5, 6, 7])"
+              >
+                全部
+              </button>
+            </div>
+          </div>
+          <div
+            class="week-visible-grid"
+            role="group"
+            aria-label="选择显示的星期"
+          >
+            <button
+              v-for="(day, i) in DAYS"
+              :key="day"
+              type="button"
+              class="week-visible-choice"
+              :class="{ active: visibleDaySet.has(i + 1) }"
+              :aria-pressed="visibleDaySet.has(i + 1)"
+              :disabled="visibleDays.length === 1 && visibleDaySet.has(i + 1)"
+              @click="toggleVisibleDay(i + 1)"
+            >
+              {{ day }}
+            </button>
+          </div>
+          <p class="hint">
+            周课表和每日课程只显示选中的星期，其余列隐藏；至少保留一天。
           </p>
           <div class="week-plan-head">
             <strong>周次安排</strong>
@@ -6196,189 +6143,6 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section class="appearance-section">
-          <h3>应用与更新</h3>
-          <div class="about-card">
-            <div class="about-head">
-              <strong>ClassUp</strong>
-              <span class="about-version">v{{ appVersion }}</span>
-            </div>
-            <p class="hint">作者：{{ authorName }}</p>
-            <p class="hint contributors">
-              重要贡献者：
-              <template v-for="(contributor, index) in contributors" :key="contributor.name">
-                <a
-                  class="contributor-link"
-                  :href="contributor.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  @click.prevent="openContributor(contributor.url)"
-                >{{ contributor.name }}</a><span v-if="index < contributors.length - 1">、</span>
-              </template>
-            </p>
-            <p v-if="authorEmail" class="hint">邮箱：{{ authorEmail }}</p>
-            <div class="about-links">
-	<a
-		class="btn small"
-		:href="repoUrl"
-		:target="repoLinkTarget"
-		:rel="repoLinkTarget ? 'noopener noreferrer' : undefined"
-	>
-		GitHub 仓库
-	</a>
-	<button
-		type="button"
-		class="btn small"
-		data-testid="lanzou-download"
-		@click="openLanzouDownload"
-	>
-		蓝奏云下载
-	</button>
-					<button
-						type="button"
-						class="btn small"
-						:disabled="updateChecking"
-						@click="checkUpdatesManually"
-					>
-						{{ updateChecking ? '检查中…' : '检查更新' }}
-					</button>
-					<button
-						type="button"
-						class="btn small"
-						data-testid="open-changelog"
-						@click="openChangelog"
-					>
-						本版更新内容
-					</button>
-              <button
-                type="button"
-                class="btn small"
-                @click="playGuideFromAbout"
-              >
-                使用指导
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                @click="openDiagnostics()"
-              >
-                诊断与反馈
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                data-testid="open-feedback"
-                @click="openFeedback"
-              >
-                意见反馈
-              </button>
-              <a
-                v-if="authorEmail"
-                class="btn small"
-                :href="`mailto:${authorEmail}`"
-              >
-                联系作者
-              </a>
-            </div>
-            <div v-if="isNativePlatform" class="about-notify">
-              <div class="setting-row">
-                <div class="setting-copy">
-                  <strong>新版本摘要通知</strong>
-                  <p class="hint">
-                    后台通过原生闹钟检查 GitHub Release，发现新版本时发一条带更新摘要的系统通知；
-                    不依赖后端，也不会上传任何数据。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  class="switch"
-                  role="switch"
-                  :class="{ on: updateNotifyStatus.enabled }"
-                  :aria-checked="updateNotifyStatus.enabled"
-                  :disabled="updateNotifyBusy"
-                  aria-label="新版本摘要通知"
-                  @click="toggleUpdateNotify"
-                >
-                  <span class="switch-knob" />
-                </button>
-              </div>
-              <div class="about-notify-row">
-                <label class="about-interval">
-                  <span>检查周期</span>
-                  <select
-                    :value="updateNotifyStatus.intervalHours"
-                    :disabled="updateNotifyBusy || !updateNotifyStatus.enabled"
-                    aria-label="后台检查周期"
-                    @change="changeUpdateNotifyInterval"
-                  >
-                    <option :value="6">每 6 小时</option>
-                    <option :value="12">每 12 小时</option>
-                    <option :value="24">每 24 小时</option>
-                  </select>
-                </label>
-                <span class="hint">
-                  下次检查：{{ updateNotifyStatus.nextCheckLabel }}
-                </span>
-              </div>
-              <p v-if="updateNotifyStatus.lastError" class="hint">
-                上次后台检查：{{ updateNotifyStatus.lastError }}
-              </p>
-              <p
-                v-if="updateNotifyStatus.rateLimitedUntil > Date.now()"
-                class="hint"
-              >
-                GitHub 请求已限流，自动检查已退避到 {{ updateNotifyStatus.nextCheckLabel }}；
-                5 分钟内手动检查也不会重复请求。
-              </p>
-              <p
-                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
-                class="hint"
-              >
-                系统通知未开启，新版本通知可能不会显示。
-              </p>
-              <div
-                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
-                class="buttons"
-              >
-                <button type="button" class="btn small" @click="openUpdateNotifySettings">
-                  去开启通知
-                </button>
-              </div>
-              <p v-if="updateNotifyError" class="error">{{ updateNotifyError }}</p>
-            </div>
-            <p
-              v-if="updateStatusText"
-              :class="updateStatusFailed ? 'error update-status' : 'hint update-status'"
-            >
-              {{ updateStatusText }}
-            </p>
-            <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
-            <div v-if="updateStatusFailed" class="update-fallback about-fallback">
-              <p class="hint">
-                GitHub 暂时不可用，可改用蓝奏云备用下载；提取码
-                <strong>{{ FALLBACK_UPDATE.password }}</strong>
-              </p>
-              <div class="buttons update-fallback-actions">
-                <button
-                  type="button"
-                  class="btn small"
-                  @click="openFallbackUpdate"
-                >
-                  打开蓝奏云
-                </button>
-                <button
-                  type="button"
-                  class="btn small"
-                  @click="copyFallbackPassword"
-                >
-                  复制提取码
-                </button>
-              </div>
-            </div>
-            <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
-          </div>
-        </section>
-
         <p v-if="appearanceError" class="error">{{ appearanceError }}</p>
 
         <div class="buttons">
@@ -6611,107 +6375,6 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
-    <!-- 发现新版本 -->
-    <div v-if="showUpdate && updateRelease" class="overlay" @click.self="closeUpdateModal">
-      <div class="editor update-editor" role="dialog" aria-modal="true" aria-label="发现新版本">
-        <h2>发现新版本</h2>
-        <div class="update-head">
-          <span class="update-version">v{{ updateRelease.version }}</span>
-          <strong>{{ updateRelease.name }}</strong>
-        </div>
-        <p class="hint">
-          当前版本 v{{ appVersion }}。升级不会覆盖你的课表、提醒和个性化设置。
-        </p>
-				<div v-if="updateNotes" class="update-notes">{{ updateNotes }}</div>
-				<p v-else class="hint">本次发布没有填写更新说明，可以前往 GitHub Releases 查看。</p>
-        <p class="hint">
-          点击「下载 APK」会在浏览器打开下载；安装时如系统提示，请允许安装来自此来源的应用。
-          下载完成后按系统提示覆盖安装即可。
-        </p>
-        <div class="update-fallback">
-          <p class="hint">
-            GitHub 下载慢或打不开时，可使用蓝奏云备用下载；提取码
-            <strong>{{ FALLBACK_UPDATE.password }}</strong>
-          </p>
-          <div class="buttons update-fallback-actions">
-            <button
-              type="button"
-              class="btn small"
-              @click="openFallbackUpdate"
-            >
-              打开蓝奏云
-            </button>
-            <button
-              type="button"
-              class="btn small"
-              @click="copyFallbackPassword"
-            >
-              复制提取码
-            </button>
-          </div>
-        </div>
-        <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
-        <div class="buttons update-buttons">
-          <span class="spacer" />
-          <button type="button" class="btn" @click="closeUpdateModal">稍后再说</button>
-          <button
-            type="button"
-            class="btn"
-            data-testid="update-ignore"
-            @click="ignoreUpdateVersion"
-          >
-            忽略此版本
-          </button>
-          <button
-            v-if="updateRelease.apkUrl"
-            type="button"
-            class="btn"
-            @click="openReleasePage"
-          >
-            查看发布页
-          </button>
-          <button
-            v-if="updateRelease.apkUrl"
-            type="button"
-            class="btn primary"
-            @click="downloadUpdate"
-          >
-            下载 APK
-          </button>
-          <button
-            v-else
-            type="button"
-            class="btn primary"
-            @click="openReleasePage"
-          >
-            前往 GitHub Releases
-          </button>
-        </div>
-      </div>
-</div>
-
-<!-- 本版更新内容（设置 → 应用与更新；与「发现新版本」共用 src/changelog.ts） -->
-<div v-if="showChangelog" class="overlay" @click.self="closeChangelog">
-	<div
-		class="editor update-editor"
-		role="dialog"
-		aria-modal="true"
-		aria-label="本版更新内容"
-		data-testid="changelog-modal"
-	>
-		<h2>本版更新内容</h2>
-		<div class="update-head">
-			<span class="update-version">v{{ appVersion }}</span>
-			<strong>ClassUp</strong>
-		</div>
-		<div class="update-notes">{{ currentChangelog }}</div>
-		<div class="buttons update-buttons">
-			<span class="spacer" />
-			<button type="button" class="btn primary" @click="closeChangelog">知道了</button>
-		</div>
-	</div>
-</div>
-
 <Guide v-model:open="showGuide" @close="onGuideClosed" />
     <HudPrompt
       v-model:open="showHudPrompt"
@@ -6738,17 +6401,6 @@ onBeforeUnmount(() => {
       :restore-schedule="restoreHudSchedule"
       @close="onCapsuleDiagnosticsClosed"
       @refresh-hud="refreshHudStatus"
-    />
-    <DiagnosticsPanel
-      v-model:open="showDiagnostics"
-      :initial-note="diagnosticsNote"
-      @close="onAuxPanelClosed"
-    />
-    <DiagnosticsPanel
-      v-model:open="showFeedback"
-      feedback-only
-      initial-subject="意见反馈"
-      @close="onAuxPanelClosed"
     />
 
     <div
@@ -6872,6 +6524,20 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.today-add-exam-btn {
+  flex: none;
+  padding: 5px 9px;
+  border: 1px solid var(--brand-border);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .today-track {
@@ -7194,7 +6860,7 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   z-index: 1;
-  width: 25%;
+  width: 33.3333%;
   height: 3px;
   border-radius: 0 0 3px 3px;
   background: var(--brand);
@@ -7372,12 +7038,6 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-.exam-week-foot {
-  display: flex;
-  justify-content: center;
-  padding-top: 2px;
-}
-
 .exam-week-return {
   display: flex;
   align-items: center;
@@ -7402,19 +7062,19 @@ onBeforeUnmount(() => {
   background: var(--surface);
 }
 
-.week-quiz-strip-main {
+.week-quiz-strip-list {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  padding: 2px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.week-quiz-strip-list::-webkit-scrollbar {
+  display: none;
 }
 
 .week-quiz-strip-title {
@@ -7424,13 +7084,20 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.week-quiz-strip-names {
-  min-width: 0;
+.week-quiz-chip {
+  flex: none;
+  max-width: 150px;
+  padding: 4px 8px;
   overflow: hidden;
-  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
 }
 
 .week-quiz-strip-add {
@@ -7445,77 +7112,6 @@ onBeforeUnmount(() => {
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-}
-
-.exam-page {
-  flex: 1;
-  min-height: 0;
-  margin: 0 8px 6px;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-  background: var(--surface);
-  border-radius: 14px;
-  touch-action: pan-y;
-}
-
-.exam-page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.exam-page-head h2 {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.3;
-}
-
-.exam-page-head p {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.exam-page-filter.segmented {
-  flex: 0 0 auto;
-  width: 220px;
-  max-width: 100%;
-}
-
-.exam-page-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.exam-page-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin: auto 0;
-  padding: 26px 12px;
-  border: 1px dashed var(--brand-border);
-  border-radius: 12px;
-  background: var(--brand-soft);
-  text-align: center;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.exam-page-empty strong {
-  color: var(--text);
-  font-size: 14px;
-}
-
-.exam-page-empty p {
-  margin: 0;
-  line-height: 1.5;
 }
 
 .exam-editor .segmented {
@@ -8397,6 +7993,61 @@ onBeforeUnmount(() => {
 
 .week-choice.exam-week.active .week-choice-dot {
   background: #fff;
+}
+
+.week-visible-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.week-visible-head > strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.week-visible-quick {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.week-visible-quick .btn.active {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.week-visible-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.week-visible-choice {
+  font: inherit;
+  font-size: 12px;
+  padding: 7px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.week-visible-choice.active {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.week-visible-choice:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .week-plan-head {

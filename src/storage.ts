@@ -6,6 +6,7 @@ import {
   MAX_WEEK,
   clampSemesterWeeks,
   isValidWeekList,
+  normalizeVisibleDays,
   normalizeWeekList,
 } from './weeks';
 import {
@@ -46,6 +47,8 @@ export interface AppSettings {
   studyWeeks?: number[];
   /** 考试周周次 */
   examWeeks?: number[];
+  /** 周课表与每日课程显示哪些星期（1=周一…7=周日）；不设置表示全部七天 */
+  visibleDays?: number[];
   /** 壁纸显示方式：铺满屏幕 / 完整显示 */
   wallpaperFit?: WallpaperFit;
   /** 壁纸焦点位置 */
@@ -167,6 +170,9 @@ export function loadSettings(): AppSettings {
       settings.studyWeeks = settings.studyWeeks.filter(
         (week) => !examWeeks.has(week),
       );
+    }
+    if (Array.isArray(source.visibleDays)) {
+      settings.visibleDays = normalizeVisibleDays(source.visibleDays);
     }
     if (settings.viewWeek && settings.viewWeek > totalWeeks) {
       settings.viewWeek = totalWeeks;

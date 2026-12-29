@@ -61,8 +61,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void;
   (e: 'close'): void;
-  /** 请求打开「诊断与反馈」；note 为自动带入的上下文说明 */
-  (e: 'feedback', note: string): void;
 }>();
 
 const platformId = computed<LearningPlatformId>(() => props.adapter?.id ?? props.platform);
@@ -433,21 +431,6 @@ function retryAfterError() {
   void syncTasks();
 }
 
-/**
- * 「反馈此问题」：把当前同步结果的规模与 warnings 数量作为上下文带给反馈面板，
- * 具体日志正文由 diagnostics.ts 统一脱敏，这里只传能帮助定位的摘要。
- */
-function emitFeedback() {
-  const parts = [
-    '学习通同步后作业读取不完整',
-    snapshot.value
-      ? `作业 ${snapshot.value.tasks.filter((t) => t.type === 'homework').length} 条`
-      : '未同步',
-    warnings.value.length ? `提示 ${warnings.value.length} 条` : '',
-  ].filter(Boolean);
-  emit('feedback', `${parts.join('，')}。补充说明：`);
-}
-
 // ------------------------------------------------------------------ 打开/关闭
 
 function activate() {
@@ -628,12 +611,6 @@ onBeforeUnmount(() => {
             <ul class="warn-list">
               <li v-for="(w, i) in visibleWarnings" :key="i">{{ w }}</li>
             </ul>
-            <p class="warn-feedback">
-              <span>读不到作业信息？</span>
-              <button type="button" class="link-btn" @click="emitFeedback">
-                反馈此问题
-              </button>
-            </p>
           </div>
 
           <!-- 任务区 -->
@@ -1297,22 +1274,6 @@ onBeforeUnmount(() => {
   padding-left: 16px;
   font-size: 11px;
   line-height: 1.6;
-}
-
-/* 「反馈此问题」：读不到作业时的自助反馈入口，随提示一起出现 */
-.warn-feedback {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 6px 0 0;
-  font-size: 11px;
-  color: #7a5a12;
-  flex-wrap: wrap;
-}
-
-.warn-feedback .link-btn {
-  color: #8a5a00;
-  font-weight: 600;
 }
 
 .warn-list li + li {
