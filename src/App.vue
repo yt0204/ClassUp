@@ -29,6 +29,7 @@ import {
 import type { EffectKey, EffectSettings } from './motion';
 import {
   dateForWeekDay,
+  formatISODate,
   formatMonthDay,
   formatWeekRange,
   getSemesterWeekInfo,
@@ -57,6 +58,23 @@ import {
 import type { WeekKind } from './weeks';
 import { mapJwxtTimetable } from './timetable';
 import type { JwxtKbResponse } from './timetable';
+import {
+  EXAM_KIND_LABEL,
+  createExamId,
+  formatExamCountdown,
+  formatExamTimeRange,
+  getExamStatus,
+  getExamWeek,
+  getExamsForDate,
+  getExamsForWeek,
+  isValidExamDate,
+  isValidExamTime,
+  loadExams,
+  saveExams,
+  sortExams,
+} from './exam';
+import type { ExamEvent, ExamKind } from './exam';
+import ExamCard from './ExamCard.vue';
 import { prepareNotificationPermission } from './notify';
 import { compressImageFile } from './wallpaper';
 import {
@@ -217,11 +235,11 @@ function closeChangelog() {
   showChangelog.value = false;
 }
 
-type Page = 'week' | 'day' | 'learning';
+type Page = 'week' | 'day' | 'exam' | 'learning';
 type MotionDirection = 'next' | 'prev';
 
-/** 底部页签顺序，与模板中的三个 tab 一一对应；切页动画/手势用同一份顺序 */
-const PAGE_ORDER: Page[] = ['week', 'day', 'learning'];
+/** 底部页签顺序，与模板中的四个 tab 一一对应；切页动画/手势用同一份顺序 */
+const PAGE_ORDER: Page[] = ['week', 'day', 'exam', 'learning'];
 
 function errorText(err: unknown): string {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -391,6 +409,18 @@ let pageMotionTimer: number | undefined;
 let dayMotionTimer: number | undefined;
 const gridEl = ref<HTMLElement | null>(null);
 const pageViewportEl = ref<HTMLElement | null>(null);
+const exams = ref<ExamEvent[]>(loadExams());
+const todayIsoDate = computed(() => formatISODate(now.value));
+
+watch(
+  exams,
+  (list) => {
+    if (!saveExams(list)) {
+      showToast('保存考试安排失败：本地存储空间不足');
+    }
+  },
+  { deep: true },
+);
 
 function playWeekMotion(direction: MotionDirection) {
   weekMotion.value = direction;
@@ -463,6 +493,202 @@ const weekRangeText = computed(() => {
   const start = semesterStart.value;
   return start ? formatWeekRange(start, viewWeek.value) : '';
 });
+
+// ---------- 考试 / 小考 ----------
+
+const viewWeekEvents = computed(() =>
+  getExamsForWeek(exams.value, semesterStart.value, viewWeek.value),
+);
+const viewWeekQuizzes = computed(() =>
+  viewWeekEvents.value.filter((exam) => exam.kind === 'quiz'),
+);
+const weekQuizNames = computed(() =>
+  viewWeekQuizzes.value.map((exam) => exam.name).join('、'),
+);
+const todayExamEvents = computed(() =>
+  getExamsForDate(exams.value, todayIsoDate.value),
+);
+const todayExamPreview = computed(() => {
+  const list = todayExamEvents.value;
+  if (!list.length) return null;
+  const nowMs = now.value.getTime();
+  const exam =
+    list.find((item) => getExamStatus(item, nowMs) !== 'done') ??
+    list[list.length - 1];
+  return {
+    exam,
+    count: list.length,
+    kindLabel: EXAM_KIND_LABEL[exam.kind],
+    timeRange: formatExamTimeRange(exam),
+    countdown: formatExamCountdown(exam, nowMs),
+  };
+});
+
+const showExamWeekTimetable = ref(false);
+const examWeekViewVisible = computed(
+  () => viewWeekKind.value === 'exam' && !showExamWeekTimetable.value,
+);
+watch([viewWeek, viewWeekKind], () => {
+  showExamWeekTimetable.value = false;
+});
+
+type ExamFilter = 'all' | ExamKind;
+const examFilter = ref<ExamFilter>('all');
+const examFilterOptions: { id: ExamFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'exam', label: '考试' },
+  { id: 'quiz', label: '小考' },
+];
+const examPageEvents = computed(() => {
+  const list =
+    examFilter.value === 'all'
+      ? exams.value
+      : exams.value.filter((exam) => exam.kind === examFilter.value);
+  return sortExams(list);
+});
+
+interface ExamFormState {
+  kind: ExamKind;
+  name: string;
+  date: string;
+  start: string;
+  end: string;
+  location: string;
+  note: string;
+}
+
+const showExamEditor = ref(false);
+const editingExamId = ref<string | null>(null);
+const examFormError = ref('');
+const examForm = ref<ExamFormState>({
+  kind: 'exam',
+  name: '',
+  date: '',
+  start: '09:00',
+  end: '',
+  location: '',
+  note: '',
+});
+
+function emptyExamForm(kind: ExamKind, date: string): ExamFormState {
+  return {
+    kind,
+    name: '',
+    date,
+    start: '09:00',
+    end: '',
+    location: '',
+    note: '',
+  };
+}
+
+function defaultExamDate(): string {
+  if (!semesterStart.value) return todayIsoDate.value;
+  if (getExamWeek(semesterStart.value, todayIsoDate.value) === viewWeek.value) {
+    return todayIsoDate.value;
+  }
+  const monday = dateForWeekDay(semesterStart.value, viewWeek.value, 1);
+  return monday ? formatISODate(monday) : todayIsoDate.value;
+}
+
+function openNewExam(kind?: ExamKind, date?: string) {
+  const nextKind: ExamKind =
+    kind ?? (viewWeekKind.value === 'exam' ? 'exam' : 'quiz');
+  editingExamId.value = null;
+  examFormError.value = '';
+  examForm.value = emptyExamForm(nextKind, date ?? defaultExamDate());
+  showExamEditor.value = true;
+}
+
+function openEditExam(exam: ExamEvent) {
+  editingExamId.value = exam.id;
+  examFormError.value = '';
+  examForm.value = {
+    kind: exam.kind,
+    name: exam.name,
+    date: exam.date,
+    start: exam.start,
+    end: exam.end ?? '',
+    location: exam.location ?? '',
+    note: exam.note ?? '',
+  };
+  showExamEditor.value = true;
+}
+
+function closeExamEditor() {
+  showExamEditor.value = false;
+  editingExamId.value = null;
+  examFormError.value = '';
+}
+
+const examWeekPreview = computed(() => {
+  const date = examForm.value.date;
+  if (!date) return '';
+  if (!isValidExamDate(date)) return '日期无效';
+  const week = getExamWeek(semesterStart.value, date);
+  if (week === null) {
+    return semesterStart.value
+      ? '不在当前学期日期范围内'
+      : '设置开学第一周周日后可判断周次';
+  }
+  if (week > totalWeeks.value) return `第 ${week} 周 · 超出本学期总周数`;
+  return `第 ${week} 周 · ${weekKindLabel(weekKind(week))}`;
+});
+
+function saveExam() {
+  const form = examForm.value;
+  const name = form.name.trim();
+  if (!name) {
+    examFormError.value = '请填写科目或名称';
+    return;
+  }
+  if (!form.date || !isValidExamDate(form.date)) {
+    examFormError.value = '请选择有效日期';
+    return;
+  }
+  if (!form.start || !isValidExamTime(form.start)) {
+    examFormError.value = '请选择开始时间';
+    return;
+  }
+  const end = form.end.trim();
+  if (end && (!isValidExamTime(end) || end <= form.start)) {
+    examFormError.value = '结束时间要晚于开始时间';
+    return;
+  }
+  const next: ExamEvent = {
+    id: editingExamId.value ?? createExamId(),
+    name,
+    kind: form.kind,
+    date: form.date,
+    start: form.start,
+  };
+  if (end) next.end = end;
+  const location = form.location.trim();
+  if (location) next.location = location;
+  const note = form.note.trim();
+  if (note) next.note = note;
+  const wasEditing = !!editingExamId.value;
+  exams.value = wasEditing
+    ? exams.value.map((exam) => (exam.id === next.id ? next : exam))
+    : [...exams.value, next];
+  closeExamEditor();
+  showToast(wasEditing ? '已保存考试安排' : '已添加考试安排');
+}
+
+function deleteExam(id: string) {
+  const target = exams.value.find((exam) => exam.id === id);
+  if (!target) return;
+  if (!window.confirm(`确定删除${EXAM_KIND_LABEL[target.kind]}「${target.name}」吗？`)) {
+    return;
+  }
+  exams.value = exams.value.filter((exam) => exam.id !== id);
+  if (editingExamId.value === id) closeExamEditor();
+  showToast('已删除考试安排');
+}
+
+function deleteExamFromEditor() {
+  if (editingExamId.value) deleteExam(editingExamId.value);
+}
 
 function dayChipLabel(index: number): string {
   const dateLabel = weekDateLabels.value[index];
@@ -1899,7 +2125,7 @@ let lastLoggedHudError = '';
 // ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/设置 ----------
 
 interface DockMenuItem {
-	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide' | 'diagnostics' | 'feedback';
+	id: 'import' | 'share' | 'exam' | 'appearance' | 'workshop' | 'guide' | 'diagnostics' | 'feedback';
   label: string;
 }
 
@@ -1911,6 +2137,7 @@ interface DockMenuItem {
 const dockMenuItems: DockMenuItem[] = [
   { id: 'import', label: '导入课表' },
   { id: 'share', label: '分享课表' },
+  { id: 'exam', label: '考试安排' },
 	{ id: 'appearance', label: '设置' },
 	{ id: 'workshop', label: '创意工坊' },
 	{ id: 'guide', label: '使用指导' },
@@ -1958,6 +2185,9 @@ function runDockAction(id: DockMenuItem['id']) {
       break;
     case 'share':
       openShare('share');
+      break;
+    case 'exam':
+      switchPage('exam');
       break;
 	case 'appearance':
 		openAppearance();
@@ -4059,7 +4289,7 @@ onBeforeUnmount(() => {
 
     <div class="shell">
       <section
-        v-if="page !== 'learning'"
+        v-if="page !== 'learning' && page !== 'exam'"
         class="today-panel"
         :class="{ 'today-has-ongoing': !!nextCourseInfo?.ongoing && fx.today }"
         aria-label="今日进度与课程"
@@ -4145,6 +4375,34 @@ onBeforeUnmount(() => {
             <span>{{ widgetWeekLabel }}</span>
           </div>
         </Transition>
+        <button
+          v-if="todayExamPreview"
+          type="button"
+          class="today-exam-row"
+          @click="switchPage('exam')"
+        >
+          <span
+            class="today-exam-kind"
+            :class="'is-' + todayExamPreview.exam.kind"
+          >
+            {{ todayExamPreview.kindLabel }}
+          </span>
+          <span class="today-exam-copy">
+            <strong>{{ todayExamPreview.exam.name }}</strong>
+            <span>
+              {{ todayExamPreview.timeRange }}
+              <template v-if="todayExamPreview.exam.location">
+                · {{ todayExamPreview.exam.location }}
+              </template>
+            </span>
+          </span>
+          <span class="today-exam-side">
+            <span>{{ todayExamPreview.countdown }}</span>
+            <span v-if="todayExamPreview.count > 1">
+              共 {{ todayExamPreview.count }} 场
+            </span>
+          </span>
+        </button>
         <div class="today-footer-row">
           <button
             type="button"
@@ -4181,17 +4439,104 @@ onBeforeUnmount(() => {
         class="page-viewport"
         :class="pageMotion ? 'page-slide-' + pageMotion : ''"
       >
-      <main
+      <section
         v-if="page === 'week'"
-        ref="gridEl"
-        class="grid"
-        :class="[
-          weekMotion ? 'week-slide-' + weekMotion : '',
-          { 'course-dragging': !!courseDrag },
-        ]"
-        :style="{ gridTemplateRows: weekRowTemplate }"
-        @pointerdown="onGridPointerDown"
+        class="week-page"
+        :class="weekMotion ? 'week-slide-' + weekMotion : ''"
       >
+        <template v-if="examWeekViewVisible">
+          <div class="exam-week-view" @pointerdown="onGridPointerDown">
+            <div class="exam-week-head">
+              <div>
+                <h2>第 {{ viewWeek }} 周 · 考试周</h2>
+                <p>
+                  {{ weekRangeText ? weekRangeText + ' · ' : '' }}
+                  {{ viewWeekEvents.length }} 场安排
+                </p>
+              </div>
+              <div class="exam-week-actions">
+                <button
+                  type="button"
+                  class="btn primary"
+                  @click="openNewExam('exam')"
+                >
+                  ＋ 添加考试
+                </button>
+                <button
+                  v-if="visibleCourses.length"
+                  type="button"
+                  class="btn"
+                  @click="showExamWeekTimetable = true"
+                >
+                  查看课表
+                </button>
+              </div>
+            </div>
+            <div v-if="viewWeekEvents.length" class="exam-week-list">
+              <ExamCard
+                v-for="exam in viewWeekEvents"
+                :key="exam.id"
+                :exam="exam"
+                :semester-start="semesterStart"
+                :now="now.getTime()"
+                @edit="openEditExam"
+                @delete="deleteExam"
+              />
+            </div>
+            <div v-else class="exam-week-empty">
+              <strong>本周还没有考试安排</strong>
+              <p>考试和小考都可以在这里添加；已有课程不会被删除。</p>
+              <button
+                type="button"
+                class="btn primary"
+                @click="openNewExam('exam')"
+              >
+                ＋ 添加考试
+              </button>
+            </div>
+            <div class="exam-week-foot">
+              <button type="button" class="btn" @click="switchPage('exam')">
+                全部考试 / 小考
+              </button>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="viewWeekKind === 'exam'" class="exam-week-return">
+            <span>第 {{ viewWeek }} 周 · 考试周</span>
+            <button
+              type="button"
+              class="btn small"
+              @click="showExamWeekTimetable = false"
+            >
+              返回考试安排
+            </button>
+          </div>
+          <div v-else-if="viewWeekQuizzes.length" class="week-quiz-strip">
+            <button
+              type="button"
+              class="week-quiz-strip-main"
+              @click="switchPage('exam')"
+            >
+              <span class="week-quiz-strip-title">本周小考</span>
+              <span class="week-quiz-strip-names">{{ weekQuizNames }}</span>
+            </button>
+            <button
+              type="button"
+              class="week-quiz-strip-add"
+              aria-label="添加小考"
+              @click="openNewExam('quiz')"
+            >
+              ＋
+            </button>
+          </div>
+          <main
+            ref="gridEl"
+            class="grid"
+            :class="{ 'course-dragging': !!courseDrag }"
+            :style="{ gridTemplateRows: weekRowTemplate }"
+            @pointerdown="onGridPointerDown"
+          >
         <div class="corner" />
         <div
           v-for="(day, di) in DAYS"
@@ -4317,7 +4662,9 @@ onBeforeUnmount(() => {
         >
           本周还没有课程，点空白格添加
         </div>
-      </main>
+          </main>
+        </template>
+      </section>
 
       <section
         v-else-if="page === 'day'"
@@ -4454,7 +4801,71 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 学习作为底部第三个页签常驻挂载，切页保留筛选/排序与同步状态，避免卸载重拉触发 BUSY -->
+      <section
+        v-else-if="page === 'exam'"
+        class="exam-page"
+        aria-label="考试安排"
+      >
+        <header class="exam-page-head">
+          <div>
+            <h2>考试安排</h2>
+            <p>考试周与学习周的小考都在这里；数据只保存在本机</p>
+          </div>
+          <button type="button" class="btn primary" @click="openNewExam()">
+            ＋ 添加
+          </button>
+        </header>
+        <div
+          class="exam-page-filter segmented"
+          role="group"
+          aria-label="筛选考试类型"
+        >
+          <button
+            v-for="option in examFilterOptions"
+            :key="option.id"
+            type="button"
+            class="seg-btn"
+            :class="{ active: examFilter === option.id }"
+            :aria-pressed="examFilter === option.id"
+            @click="examFilter = option.id"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <div v-if="examPageEvents.length" class="exam-page-list">
+          <ExamCard
+            v-for="exam in examPageEvents"
+            :key="exam.id"
+            :exam="exam"
+            :semester-start="semesterStart"
+            :now="now.getTime()"
+            :actions="true"
+            @edit="openEditExam"
+            @delete="deleteExam"
+          />
+        </div>
+        <div v-else class="exam-page-empty">
+          <strong>
+            还没有{{
+              examFilter === 'all'
+                ? '考试或小考'
+                : examFilter === 'exam'
+                  ? '考试'
+                  : '小考'
+            }}
+          </strong>
+          <p>点右上角「添加」，填科目、日期时间、地点即可。</p>
+          <button
+            type="button"
+            class="btn primary"
+            @click="openNewExam(examFilter === 'all' ? undefined : examFilter)"
+          >
+            ＋ 添加
+          </button>
+        </div>
+      </section>
+
+      <!-- 学习作为底部第四个页签常驻挂载，切页保留筛选/排序与同步状态，避免卸载重拉触发 BUSY -->
       <LearningSheet
         :open="page === 'learning'"
         embedded
@@ -4492,7 +4903,7 @@ onBeforeUnmount(() => {
 
         <!--
           底部停靠栏：左侧是页面页签，右侧是方形「更多功能」按钮（与页签同级、固定右下角）。
-          学习是第三个页签；导入/分享/提醒/设置等收进右侧菜单，避免底栏堆一排 pill 按钮。
+          周课表/每日课程/考试/学习四个页签；导入/分享/设置等收进右侧菜单，避免底栏堆一排 pill 按钮。
         -->
         <div class="dock">
           <div
@@ -4503,7 +4914,9 @@ onBeforeUnmount(() => {
           >
             <span
               class="tab-indicator"
-              :class="{ mid: page === 'day', right: page === 'learning' }"
+              :style="{
+                transform: 'translateX(' + PAGE_ORDER.indexOf(page) * 100 + '%)',
+              }"
               aria-hidden="true"
             />
             <button
@@ -4525,6 +4938,16 @@ onBeforeUnmount(() => {
               @click="switchPage('day')"
             >
               每日课程
+            </button>
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              :class="{ active: page === 'exam' }"
+              :aria-selected="page === 'exam'"
+              @click="switchPage('exam')"
+            >
+              考试
             </button>
             <button
               type="button"
@@ -4651,6 +5074,97 @@ onBeforeUnmount(() => {
           </button>
           <span class="spacer" />
           <button type="button" class="btn" @click="closeEditor">取消</button>
+          <button type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 考试 / 小考编辑 -->
+    <div v-if="showExamEditor" class="overlay" @click.self="closeExamEditor">
+      <form
+        class="editor exam-editor"
+        role="dialog"
+        aria-modal="true"
+        aria-label="考试安排"
+        @submit.prevent="saveExam"
+      >
+        <h2>{{ editingExamId ? '编辑考试安排' : '添加考试 / 小考' }}</h2>
+        <div class="segmented" role="group" aria-label="类型">
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: examForm.kind === 'exam' }"
+            :aria-pressed="examForm.kind === 'exam'"
+            @click="examForm.kind = 'exam'"
+          >
+            考试
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: examForm.kind === 'quiz' }"
+            :aria-pressed="examForm.kind === 'quiz'"
+            @click="examForm.kind = 'quiz'"
+          >
+            小考
+          </button>
+        </div>
+        <label class="field">
+          <span>科目 / 名称</span>
+          <input
+            v-model="examForm.name"
+            type="text"
+            maxlength="80"
+            placeholder="例如：高等数学"
+          />
+        </label>
+        <div class="row">
+          <label class="field">
+            <span>日期</span>
+            <input v-model="examForm.date" type="date" />
+          </label>
+          <label class="field">
+            <span>开始时间</span>
+            <input v-model="examForm.start" type="time" />
+          </label>
+        </div>
+        <div class="row">
+          <label class="field">
+            <span>结束时间（可选）</span>
+            <input v-model="examForm.end" type="time" />
+          </label>
+          <label class="field">
+            <span>地点</span>
+            <input
+              v-model="examForm.location"
+              type="text"
+              maxlength="80"
+              placeholder="例如：B101"
+            />
+          </label>
+        </div>
+        <label class="field">
+          <span>备注（可选）</span>
+          <input
+            v-model="examForm.note"
+            type="text"
+            maxlength="200"
+            placeholder="座位号、考试范围…"
+          />
+        </label>
+        <p v-if="examWeekPreview" class="hint">{{ examWeekPreview }}</p>
+        <p v-if="examFormError" class="error">{{ examFormError }}</p>
+        <div class="buttons">
+          <button
+            v-if="editingExamId"
+            type="button"
+            class="btn danger"
+            @click="deleteExamFromEditor"
+          >
+            删除
+          </button>
+          <span class="spacer" />
+          <button type="button" class="btn" @click="closeExamEditor">取消</button>
           <button type="submit" class="btn primary">保存</button>
         </div>
       </form>
@@ -6680,21 +7194,13 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   z-index: 1;
-  width: 33.3333%;
+  width: 25%;
   height: 3px;
   border-radius: 0 0 3px 3px;
   background: var(--brand);
   transform: translateX(0);
   transition: transform 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
   pointer-events: none;
-}
-
-.tab-indicator.mid {
-  transform: translateX(100%);
-}
-
-.tab-indicator.right {
-  transform: translateX(200%);
 }
 
 .week-pill {
@@ -6783,6 +7289,308 @@ onBeforeUnmount(() => {
 .grid.swiping,
 .page-viewport.swiping {
   transition: none !important;
+}
+
+.week-page {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.exam-week-view {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 14px;
+  touch-action: pan-y;
+}
+
+.exam-week-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exam-week-head h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.exam-week-head p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.exam-week-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exam-week-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exam-week-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: auto 0;
+  padding: 26px 12px;
+  border: 1px dashed var(--brand-border);
+  border-radius: 12px;
+  background: var(--brand-soft);
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.exam-week-empty strong {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.exam-week-empty p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.exam-week-foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.exam-week-return {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #fff3e6;
+  color: #b45309;
+  font-size: 12px;
+}
+
+.week-quiz-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 4px 6px 4px 10px;
+  border-left: 3px solid var(--brand);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.week-quiz-strip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.week-quiz-strip-title {
+  flex: none;
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.week-quiz-strip-names {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.week-quiz-strip-add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--brand);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.exam-page {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 14px;
+  touch-action: pan-y;
+}
+
+.exam-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exam-page-head h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.exam-page-head p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.exam-page-filter.segmented {
+  flex: 0 0 auto;
+  width: 220px;
+  max-width: 100%;
+}
+
+.exam-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exam-page-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: auto 0;
+  padding: 26px 12px;
+  border: 1px dashed var(--brand-border);
+  border-radius: 12px;
+  background: var(--brand-soft);
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.exam-page-empty strong {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.exam-page-empty p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.exam-editor .segmented {
+  flex: none;
+}
+
+.today-exam-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--brand-border);
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.today-exam-kind {
+  flex: none;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: #fff3e6;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.today-exam-kind.is-quiz {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.today-exam-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.today-exam-copy strong {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.today-exam-copy span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.today-exam-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--brand);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.today-exam-side span:last-child {
+  color: var(--muted);
 }
 
 .grid.course-dragging,

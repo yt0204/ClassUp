@@ -11,7 +11,7 @@ import packageInfo from '../package.json';
  */
 
 /** 当前引导版本：步骤文案有大改时递增，升级后会给老用户再展示一次 */
-export const GUIDE_VERSION = '1.5.0';
+export const GUIDE_VERSION = '1.6.beta';
 
 const GUIDE_SEEN_KEY = 'classup.guide.seen';
 
@@ -74,6 +74,16 @@ export const GUIDE_STEPS: GuideStep[] = [
       '长按约 0.4 秒后开始拖动，标准两小节课程会自动吸附到所属大节',
       '拖到课表上下边缘会自动滚动，目标格变绿；有冲突时不会移动并提示',
       '单双周课程右上角会显示「单周 / 双周」贴纸',
+    ],
+  },
+  {
+    id: 'exam',
+    title: '考试、小考与考试周',
+    body: '底部「考试」页可以添加考试和小考；被标为考试周的周课表会优先显示考试安排。',
+    points: [
+      '底部「考试」→ 右上角「添加」，填科目、日期、时间、地点',
+      '在周课表点「第 N 周」，把对应周标为考试周，该周主区域就显示考试安排',
+      '学习周的小考会出现在周课表顶部「本周小考」；今天有考试/小考时今日面板也会显示',
     ],
   },
   {
